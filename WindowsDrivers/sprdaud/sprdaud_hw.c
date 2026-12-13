@@ -47,6 +47,8 @@
 /* SND_KCTL_TYPE_* from vbc-phy-v4.h */
 #define SND_KCTL_TYPE_MDG               1U
 #define SND_KCTL_TYPE_DG                3U
+#define SND_KCTL_TYPE_SMTHDG            4U
+#define SND_KCTL_TYPE_MIXERDG_MAIN      6U
 #define SND_KCTL_TYPE_MUX_DAC_OUT       11U
 #define SND_KCTL_TYPE_MUX_IIS_TX        21U
 #define SND_KCTL_TYPE_IIS_PORT_DO       23U
@@ -115,12 +117,15 @@
 #define SC2730_AUD_CFGA_LP_CTRL     0x0108UL /* BIT(4) = DAC_EN_R, BIT(2) = DAC_EN_L */
 
 /* SC2730 Analog Audio Codec registers (CTL_BASE_AUD_CFGA_RF = 0x1000) */
-#define SC2730_ANA_PMU0     0x1000UL /* BIT13=VB_EN, BIT9=BG_EN, BIT4=BIAS_EN */
+#define SC2730_ANA_PMU0     0x1000UL /* BIT13=VB_EN, BIT9=BG_EN, BIT4=BIAS_EN, BIT3=CP_EN, BIT2=CP_AD_EN */
+#define SC2730_ANA_PMU7     0x101CUL /* CP_NEG power-down bits */
 #define SC2730_ANA_CLK0     0x1068UL /* BIT15=ANA_CLK, BIT13=DCL_32K, BIT12=DCL_6M5, BIT11=DIG_6M5, BIT8=DAC, BIT2=PA_32K */
 #define SC2730_ANA_CDC5     0x1088UL /* BIT6=DAL_DAT_SEL, BIT5=DAR_DAT_SEL, BIT4=DAL_EN, BIT3=DAR_EN */
 #define SC2730_ANA_CDC6     0x108CUL /* BIT4=DA_CCELL_PD(0!), BIT3=DAS_EN, BIT2=DAS_OS_EN, [1:0]=DAS_OS(1) */
+#define SC2730_ANA_CDC7     0x1090UL /* [7:4]=HPL_G(0=max), [3:0]=HPR_G(0=max) */
 #define SC2730_ANA_CDC8     0x1094UL /* [3:0]=PA_G (0..15 speaker analog gain) */
-#define SC2730_ANA_CDC9     0x1098UL /* BIT4=SDAPA (SPKL mixer switch) */
+#define SC2730_ANA_CDC9     0x1098UL /* BIT4=SDAPA (SPKL), BIT3=SDALHPL, BIT2=SDARHPR */
+#define SC2730_ANA_CDC10    0x109CUL /* BIT3=HPL_EN, BIT2=HPR_EN */
 #define SC2730_ANA_CDC14    0x10ACUL /* BIT6=PA_EN, BIT5=PA_D_EN, BIT0=PA_DPOP_BYP_EN */
 #define SC2730_ANA_CDC17    0x10B8UL /* [15:11]=PA_RSV */
 #define SC2730_ANA_CDC19    0x10C0UL /* [7:6]=PA_DPOP_RC_L */
@@ -147,6 +152,8 @@
 /* AGCP audio subsystem (mapped lazily only after AGCP wake confirmed!) */
 #define AGCP_AHB_PA         0x56000000ULL
 #define AGCP_AHB_EB0_SET    0x1000U
+#define AGCP_EB_IIS0        (1UL << 0)  /* audcp_iis0_eb (VBC DAC0 -> IIS0 -> DigCodec!) */
+#define AGCP_EB_SRC48K      (1UL << 10) /* audcp_src48k_eb */
 #define AGCP_EB_VBCIFD      (1UL << 13)
 #define AGCP_EB_VBC         (1UL << 14)
 #define AGCP_EB_AUD         (1UL << 19)
@@ -202,6 +209,18 @@ typedef struct _VBC_DG_PARA {
     ULONG Left;
     ULONG Right;
 } VBC_DG_PARA;
+
+typedef struct _VBC_SMTHDG_PARA {
+    ULONG Id;
+    ULONG Left;
+    ULONG Right;
+} VBC_SMTHDG_PARA;
+
+typedef struct _VBC_MIXERDG_MAIN_PARA {
+    ULONG Id;
+    ULONG Left;
+    ULONG Right;
+} VBC_MIXERDG_MAIN_PARA;
 
 typedef struct _VBC_SMTHDG_MODULE {
     ULONG Reload;
@@ -565,6 +584,22 @@ static BOOLEAN VbcKctlSet(ULONG KctlType, const void *Buf, ULONG Bytes)
                            KctlType, 0xFFFFFFFFU, (ULONG)AUD_SHM_PA, 0U, &rep);
 }
 
+static BOOLEAN VbcKctlGet(ULONG KctlType, void *Buf, ULONG Bytes)
+{
+    AUD_SMSG rep;
+    ULONG aligned = (Bytes + 3U) & ~3U;
+    if (g_Hw.Shm == NULL || aligned > 0x380)
+        return FALSE;
+    ShmZero32(g_Hw.Shm, AUD_CMD_OFF, aligned);
+    ShmWrite32(g_Hw.Shm, AUD_CMD_OFF, Buf, aligned);
+    RtlZeroMemory(&rep, sizeof(rep));
+    if (!AudSipcSendWait(SND_VBC_DSP_IO_KCTL_GET, AMSG_CH_VBC_CTL,
+                         KctlType, 0xFFFFFFFFU, (ULONG)AUD_SHM_PA, 0U, &rep))
+        return FALSE;
+    ShmRead32(g_Hw.Shm, AUD_CMD_OFF, Buf, aligned);
+    return TRUE;
+}
+
 static void SetExtSpeakerPa(BOOLEAN On)
 {
     ULONG bank = SPK_PA_BANK_OFF;
@@ -630,6 +665,7 @@ static void SetExtSpeakerPa(BOOLEAN On)
 
     /* Per Linux hook_general_spk: wait 22 ms for Class-K AMP to settle */
     SleepMs(22);
+    SprdAudLogVal(L"ExtPaGpioData", Rd32(g_Hw.Gpio, bank + GPIO_DATA_OFF));
     SprdAudLogVal(L"ExtPaOn", 1);
 }
 
@@ -708,6 +744,7 @@ static BOOLEAN WakeAgcpAndMap(void)
         return FALSE;
 
     Wr32(g_Hw.AgcpAhb, AGCP_AHB_EB0_SET,
+         AGCP_EB_IIS0 | AGCP_EB_SRC48K |
          AGCP_EB_VBCIFD | AGCP_EB_VBC | AGCP_EB_AUD | AGCP_EB_AUDIF_AUTO | AGCP_EB_VBC_24M);
     KeMemoryBarrier();
     SprdAudLogVal(L"AgcpAhbEb0", Rd32(g_Hw.AgcpAhb, 0x00));
@@ -815,15 +852,20 @@ static void HwStartStreamInternal(ULONG SampleRate, ULONG Channels, ULONG BitsPe
     paClassD  = ReadSettingDword(L"PaClassD", 0);       /* 0=Class-AB (default for ext PA), 1=Class-D */
     dacOutMux = ReadSettingDword(L"DacOutMux", DAC_OUT_FROM_IIS); /* 0=IIS0 (SC2730), 1=VBCIF */
     digLrSel  = ReadSettingDword(L"DigCodecLrSel", 0);
-    dspDgVal  = ReadSettingDword(L"DspDgVal", 0);       /* 0=0 dB attenuation (127=mute) */
+    dspDgVal  = ReadSettingDword(L"DspDgVal", 63U);     /* dg_tlv(-9450, 150, 1): 63 = 0.0 dB! (0xFFFFFFFF=skip) */
+    ULONG dspSmthDgVal  = ReadSettingDword(L"DspSmthDgVal", 0x1000U);  /* 0x1000 = 0 dB Q12 (0xFFFFFFFF=skip) */
+    ULONG dspMixerDgVal = ReadSettingDword(L"DspMixerDgVal", 0x1000U); /* 0x1000 = 0 dB Q12 (0xFFFFFFFF=skip) */
+    ULONG enableHpOut   = ReadSettingDword(L"EnableHpOut", 0);         /* 1 = also enable HPL/HPR analog path */
 
     /* 1. Power up SC2730 Global + A-die Digital AUDIF + Analog Speaker DAC/PA
      *    (verified against MotorolaMobilityLLC/kernel-sprd sc2730/sprd-codec.c & X6525 DTB). */
     AdiUpdate16(SC2730_ARM_MOD_EN, (1U << 4), (1U << 4));                             /* BIT_ANA_AUD_EN */
     AdiUpdate16(SC2730_ARM_CLK_EN, (1U << 7) | (1U << 1) | (1U << 0),
                                    (1U << 7) | (1U << 1) | (1U << 0));                /* SCLK | 6P5M | AUDIF */
-    AdiUpdate16(SC2730_AUD_CTRL0,  (1U << 1), (1U << 1));                             /* 6P5M_TX_INV_EN */
+    /* Match live Android UMS9230+SC2730 playback (0x1B94 = 0x000A: TX_INV | 6P5M_TX_INV) */
+    AdiUpdate16(SC2730_AUD_CTRL0,  (1U << 3) | (1U << 1), (1U << 3) | (1U << 1));
     AdiUpdate16(SC2730_XTL_WAIT,   (1U << 8), (1U << 8));                             /* BIT_XTL_EN */
+    if (AdiRead16(SC2730_AUD_CTRL0, &rd)) SprdAudLogVal(L"Sc2730AudCtrl0", rd);
 
     /* A-die AUD_TOPA_RF: 6.5 MHz clock + Digital DAC L/R enable */
     AdiUpdate16(SC2730_AUD_CFGA_CLK_EN,  (1U << 1), (1U << 1));                       /* CLK_AUD_TOPA_6P5M_EN */
@@ -858,6 +900,14 @@ static void HwStartStreamInternal(ULONG SampleRate, ULONG Channels, ULONG BitsPe
     /* Route DACS -> SPKL Mixer (ANA_CDC9 BIT4 = SDAPA), set analog PA gain (ANA_CDC8 [3:0]) */
     AdiUpdate16(SC2730_ANA_CDC9,  (1U << 4), (1U << 4));
     AdiUpdate16(SC2730_ANA_CDC8,  0x000FU, 0x000DU);
+
+    /* Optional: also enable HPL/HPR analog path if X6525 routes Ext Spk <- HP Pin */
+    if (enableHpOut) {
+        AdiUpdate16(SC2730_ANA_PMU0,  (1U << 3) | (1U << 2), (1U << 3) | (1U << 2)); /* CP_EN | CP_AD_EN */
+        AdiUpdate16(SC2730_ANA_CDC7,  0x00FFU, 0x0000U);                             /* HPL_G=0 (max), HPR_G=0 (max) */
+        AdiUpdate16(SC2730_ANA_CDC9,  (1U << 3) | (1U << 2), (1U << 3) | (1U << 2)); /* SDALHPL | SDARHPR */
+        AdiUpdate16(SC2730_ANA_CDC10, (1U << 3) | (1U << 2), (1U << 3) | (1U << 2)); /* HPL_EN | HPR_EN */
+    }
 
     /* Enable SC2730 internal Speaker PA (Class-AB by default for X6525 external Class-K PA) */
     AdiUpdate16(SC2730_ANA_CDC14, (1U << 6) | (1U << 5) | (1U << 0),
@@ -914,8 +964,26 @@ static void HwStartStreamInternal(ULONG SampleRate, ULONG Channels, ULONG BitsPe
     if (g_Hw.Shm != NULL) {
         VBC_PAIR pair;
         VBC_DG_PARA dg;
+        VBC_SMTHDG_PARA sdg;
+        VBC_MIXERDG_MAIN_PARA mdgm;
         VBC_DP_EN_PARA dp;
         VBC_MUTE_DG_PARA mdg;
+
+        /* Read initial DSP digital gains before touching them (diagnostics!) */
+        RtlZeroMemory(&dg, sizeof(dg));
+        dg.Id = VBC_DG_DAC0;
+        if (VbcKctlGet(SND_KCTL_TYPE_DG, &dg, sizeof(dg)))
+            SprdAudLogVal(L"DspDgInitL", dg.Left);
+
+        RtlZeroMemory(&sdg, sizeof(sdg));
+        sdg.Id = 0; /* VBC_SMTHDG_DAC0 */
+        if (VbcKctlGet(SND_KCTL_TYPE_SMTHDG, &sdg, sizeof(sdg)))
+            SprdAudLogVal(L"DspSmthDgInitL", sdg.Left);
+
+        RtlZeroMemory(&mdgm, sizeof(mdgm));
+        mdgm.Id = 0; /* VBC_MIXERDG_DAC0 */
+        if (VbcKctlGet(SND_KCTL_TYPE_MIXERDG_MAIN, &mdgm, sizeof(mdgm)))
+            SprdAudLogVal(L"DspMixerDgInitL", mdgm.Left);
 
         pair.Id = 0; pair.Val = dacOutMux;
         if (VbcKctlSet(SND_KCTL_TYPE_MUX_DAC_OUT, &pair, sizeof(pair)))      kctlMask |= (1U << 0);
@@ -932,11 +1000,29 @@ static void HwStartStreamInternal(ULONG SampleRate, ULONG Channels, ULONG BitsPe
         pair.Id = 0; pair.Val = RIGHT_HIGH;
         if (VbcKctlSet(SND_KCTL_TYPE_IIS_TX_LRMOD_SEL, &pair, sizeof(pair))) kctlMask |= (1U << 4);
 
-        RtlZeroMemory(&dg, sizeof(dg));
-        dg.Id = VBC_DG_DAC0;
-        dg.Left = dspDgVal;
-        dg.Right = dspDgVal;
-        if (VbcKctlSet(SND_KCTL_TYPE_DG, &dg, sizeof(dg)))                   kctlMask |= (1U << 5);
+        if (dspDgVal != 0xFFFFFFFFU) {
+            RtlZeroMemory(&dg, sizeof(dg));
+            dg.Id = VBC_DG_DAC0;
+            dg.Left = dspDgVal;
+            dg.Right = dspDgVal;
+            if (VbcKctlSet(SND_KCTL_TYPE_DG, &dg, sizeof(dg)))               kctlMask |= (1U << 5);
+        } else {
+            kctlMask |= (1U << 5);
+        }
+
+        if (dspSmthDgVal != 0xFFFFFFFFU) {
+            sdg.Id = 0;
+            sdg.Left = dspSmthDgVal;
+            sdg.Right = dspSmthDgVal;
+            if (VbcKctlSet(SND_KCTL_TYPE_SMTHDG, &sdg, sizeof(sdg)))         kctlMask |= (1U << 9);
+        }
+
+        if (dspMixerDgVal != 0xFFFFFFFFU) {
+            mdgm.Id = 0;
+            mdgm.Left = dspMixerDgVal;
+            mdgm.Right = dspMixerDgVal;
+            if (VbcKctlSet(SND_KCTL_TYPE_MIXERDG_MAIN, &mdgm, sizeof(mdgm))) kctlMask |= (1U << 10);
+        }
 
         RtlZeroMemory(&dp, sizeof(dp));
         dp.Id = VBC_DAC0_DP_EN;
@@ -1109,7 +1195,7 @@ NTSTATUS SprdAudHwInit(void)
     g_Hw.Muted = FALSE;
     g_Hw.DisableHwStream = ReadSettingDword(L"DisableHwStream", 0) != 0;
 
-    SprdAudLogVal(L"WaveRtVersion", 0x3020000);
+    SprdAudLogVal(L"WaveRtVersion", 0x3030000);
 
     pa.QuadPart = (LONGLONG)AON_APB_PA;
     g_Hw.Aon = (PUCHAR)MmMapIoSpaceEx(pa, 0x2000, PAGE_READWRITE | PAGE_NOCACHE);
