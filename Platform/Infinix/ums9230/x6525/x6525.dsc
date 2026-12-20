@@ -18,6 +18,7 @@
 
 [PcdsFixedAtBuild.common]
   # TD4160 HX MIPI DSI panel (720 x 1612 portrait, bootloader FB @ 0x9e000000)
+  gSprdTokenSpaceGuid.PcdMipiFrameBufferAddress|0x9E000000
   gSprdTokenSpaceGuid.PcdMipiFrameBufferWidth|720
   gSprdTokenSpaceGuid.PcdMipiFrameBufferHeight|1612
 
@@ -26,6 +27,9 @@
   gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"X6525"
 
   gSprdTokenSpaceGuid.PcdMipiDisplayInitialized|TRUE
+
+[LibraryClasses.common]
+  PlatformMemoryMapLib|Silicon/Spreadtrum/ums9230/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
 
 [Components.common]
   Silicon/Spreadtrum/ums9230/Drivers/SprdTd4160TouchDxe/SprdTd4160TouchDxe.inf

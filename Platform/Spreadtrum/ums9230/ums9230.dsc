@@ -23,7 +23,6 @@
   # DXE Heap placed above SML (0xB0000000) + TOS (0xB0060000..0xB5FFFFFF) + sh-mem (0xB6000000)
   gSprdTokenSpaceGuid.PcdUefiMemPoolBase|0xB8000000
   gSprdTokenSpaceGuid.PcdUefiMemPoolSize|0x16000000
-  gSprdTokenSpaceGuid.PcdMipiFrameBufferAddress|0x9E000000
 
   gArmPlatformTokenSpaceGuid.PcdCoreCount|8
   gArmPlatformTokenSpaceGuid.PcdClusterCount|2
@@ -56,7 +55,6 @@
 
   AslUpdateLib|Silicon/Spreadtrum/SprdPkg/Library/DxeAslUpdateLib/DxeAslUpdateLib.inf
 
-  PlatformMemoryMapLib|Silicon/Spreadtrum/ums9230/Library/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
   PlatformPeiLib|Silicon/Spreadtrum/ums9230/Library/PlatformPeiLib/PlatformPeiLib.inf
   PlatformPrePiLib|Silicon/Spreadtrum/ums9230/Library/PlatformPrePiLib/PlatformPrePiLib.inf
   SpdPlatformDevicesLib|Silicon/Spreadtrum/ums9230/Library/SpdPlatformDevicesLib/SpdPlatformDevicesLib.inf

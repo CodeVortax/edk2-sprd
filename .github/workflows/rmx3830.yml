@@ -1,0 +1,76 @@
+name: Build EDK2 UEFI (Realme C51 / RMX3830)
+
+on:
+  push:
+    branches: [rmx3830]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build RMX3830 (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+
+    strategy:
+      fail-fast: false
+      matrix:
+        mode:
+          - RELEASE
+          - DEBUG
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential uuid-dev clang llvm lld iasl nasm \
+            gcc-aarch64-linux-gnu abootimg python-is-python3 \
+            python3-pil python3-git device-tree-compiler \
+            gettext libsdl2-2.0-0 libsdl2-dev
+
+      - name: Compile UMS9230 ACPI tables with iasl
+        run: |
+          set -e
+          pushd Silicon/Spreadtrum/ums9230/AcpiTables/BuiltIn
+          for tbl in CSRT DBG2 FACS FADT GTDT MADT PPTT; do
+            echo "Compiling ${tbl}.asl ..."
+            iasl -p "${tbl}" "${tbl}.asl"
+            ls -lh "${tbl}.aml"
+          done
+          popd
+          pushd Silicon/Spreadtrum/ums9230/AcpiTables/DSDT
+          echo "Compiling dsdt.asl ..."
+          iasl -ve -p DSDT dsdt.asl
+          ls -lh DSDT.aml
+          popd
+
+      - name: Build UEFI image for RMX3830 (${{ matrix.mode }})
+        run: |
+          ./build.sh --device rmx3830 --release ${{ matrix.mode }}
+
+      - name: Pack Android Boot Header v4 image (boot-rmx3830.img)
+        run: |
+          mkdir -p out
+          cp workspace/uefi-rmx3830-kernel "out/uefi-rmx3830-${{ matrix.mode }}-kernel"
+          # Realme/Unisoc LK needs a valid (non-empty) ramdisk payload in header v4.
+          dd if=/dev/zero of=out/dummy-initramfs bs=4096 count=1 status=none
+          python3 tools/mkbootimg.py \
+            --header_version 4 \
+            --pagesize 4096 \
+            --kernel workspace/uefi-rmx3830-kernel \
+            --ramdisk out/dummy-initramfs \
+            --cmdline "console=ttyS1,921600n8" \
+            --os_version 16.0.0 \
+            --os_patch_level 2025-12 \
+            -o "out/boot-rmx3830-${{ matrix.mode }}.img"
+          ls -lh out/
+
+      - name: Upload RMX3830 UEFI artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: edk2-rmx3830-${{ matrix.mode }}
+          path: |
+            out/boot-rmx3830-${{ matrix.mode }}.img
+            out/uefi-rmx3830-${{ matrix.mode }}-kernel
