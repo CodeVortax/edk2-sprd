@@ -1,0 +1,70 @@
+# RMX3830 UEFI - flashing and recovery
+
+Built artifacts (also in `/storage/emulated/0/rmx3830-uefi/`):
+
+- `boot-rmx3830-RELEASE.img` - UEFI (RELEASE)
+- `boot-rmx3830-DEBUG.img` - UEFI (DEBUG, verbose UART log)
+
+These are standard Android header-v4 boot images containing
+`BootShim + UMS9230_UEFI.fd` (8 MB), with a 4 KiB dummy initramfs.
+
+## 0. Back up both boot slots first (Termux, root)
+
+```sh
+mkdir -p /sdcard/rmx3830-uefi/backup
+su -c 'dd if=/dev/block/by-name/boot_a of=/sdcard/rmx3830-uefi/backup/boot_a.img'
+su -c 'dd if=/dev/block/by-name/boot_b of=/sdcard/rmx3830-uefi/backup/boot_b.img'
+sha256sum /sdcard/rmx3830-uefi/backup/*.img
+```
+
+Current slot is `_b` (`fastboot getvar current-slot`), so `boot_a` is the
+inactive slot and the safe test target.
+
+## 1. Safest test: boot without flashing (if supported)
+
+```sh
+adb reboot bootloader
+fastboot devices
+fastboot boot /sdcard/rmx3830-uefi/boot-rmx3830-RELEASE.img
+```
+
+`fastboot boot` on Realme bootloaders is often disabled. If it returns
+`FAILED (remote: 'unknown command')`, use the flashing path below.
+
+## 2. Flash the inactive slot A and switch to it
+
+```sh
+fastboot flash boot_a /sdcard/rmx3830-uefi/boot-rmx3830-RELEASE.img
+fastboot --set-active=a        # or: fastboot set_active a
+fastboot reboot
+```
+
+Keep the phone connected to a PC/Termux with UART? No - the phone's own
+UART is internal. Instead, if the screen stays black for a long time,
+recover as below.
+
+## 3. Recovery (always available if the bootloader is intact)
+
+If UEFI does not boot or hangs:
+
+```sh
+# hold power+vol-down or use adb/fastboot if the device enumerates
+fastboot --set-active=b
+fastboot reboot
+```
+
+Or restore the backup:
+
+```sh
+fastboot flash boot_a /sdcard/rmx3830-uefi/backup/boot_a.img
+fastboot --set-active=b
+```
+
+Do **not** flash `vbmeta`, `spl`, `sml` or `uboot` partitions.
+
+## What to look for
+
+- Display: UEFI logo / boot manager at 720x1600. If the image appears as
+  skewed garbage, the LK framebuffer is not 32 bpp (next build: 24 bpp).
+- Keys: vol-up / vol-down move the selection, power selects.
+- UEFI Shell: eMMC blocks (`BLK0..`) should appear in `map -r`.
